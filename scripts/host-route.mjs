@@ -11,8 +11,6 @@
 // Run: node scripts/host-route.mjs   (pure Node, no dependencies)
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
@@ -38,7 +36,11 @@ function makeLlm(overrides = {}) {
       { id: 'deepseek', name: 'DeepSeek' },
       { id: 'broken', name: 'Broken' },
     ] },
-    async listModels(provider) { calls.listModels++; if (provider === 'broken') throw new Error('unreachable'); return [
+    async listModels(provider) {
+      calls.listModels++
+      if (overrides.slowModelsMs !== undefined) await new Promise((r) => setTimeout(r, overrides.slowModelsMs))
+      if (provider === 'broken') throw new Error('unreachable')
+      return [
       { id: 'deepseek-v4-flash', name: 'Flash', inputModalities: ['text'] },
       { id: 'ghost', name: 'Ghost' },
     ] },
@@ -61,7 +63,7 @@ function makeLlm(overrides = {}) {
 
 function freshHost(llmOverrides) {
   // A query string busts the ESM cache so each test gets pristine module-level
-  // state (cache / cacheRefreshing / dim / subagentRoutes).
+  // state (cache / cacheRefreshing / facts / subagentRoutes).
   const bust = 'fresh=' + Math.random().toString(36).slice(2)
   return import(HOST_PATH + '?' + bust).then((host) => {
     const { llm, calls } = makeLlm(llmOverrides)
@@ -126,31 +128,41 @@ async function waitWarm(routes, path, budgetMs = 6000) {
   return null
 }
 
-// dim may or may not be installed; collect tolerates either. Keep the test
-// hermetic by not asserting on dim-derived rows.
+// The suite is hermetic: no subprocess, no network, no reliance on what happens
+// to be installed. Every dependency arrives through the stub `llm` service.
 console.log('host-route.mjs — dsh-models host-half tests')
-console.log('dim installed:', existsSync(homedir() + '/.local/bin/dim'))
 
-// ── Group 1: /models cold-start is non-blocking, then warms ──
+// ── Group 1: the first request waits for the collect, then serves the cache ──
 {
   const h = await freshHost()
   const MODELS = '/api/model-picker/models'
   const t0 = Date.now()
   const cold = await call(h.routes, MODELS, { url: MODELS })
   const coldMs = Date.now() - t0
-  ok('cold /models answers fast (non-blocking, <2s)', coldMs < 2000, coldMs + 'ms')
-  eq('cold /models is 503', cold.status, 503)
-  eq('cold body ok:false', cold.json?.ok, false)
-  // background refresh lands; poll until warm
-  const warm = await waitWarm(h.routes, MODELS)
-  ok('warms to 200 after background collect', !!warm)
-  ok('200 payload has the flash row', Array.isArray(warm?.json?.rows) && warm.json.rows.some((r) => r.id === 'deepseek-v4-flash'))
-  ok('warm cache-control no-store', warm?.res.headers['cache-control'] === 'no-store')
+  ok('cold /models answers within the bounded cold wait (<2s)', coldMs < 2000, coldMs + 'ms')
+  // The collect is a local pass over the catalog now that no subprocess is
+  // involved, so the first request gets data instead of a 503 the browser had
+  // to retry with backoff (which used to keep badges off screen for up to 4.2s).
+  eq('cold /models is already 200', cold.status, 200)
+  ok('cold payload has the flash row', Array.isArray(cold.json?.rows) && cold.json.rows.some((r) => r.id === 'deepseek-v4-flash'))
+  ok('warm cache-control no-store', cold.res.headers['cache-control'] === 'no-store')
   // warm path serves immediately without a new collect fan-out
   const before = h.calls.resolveModel
   const again = await call(h.routes, MODELS, { url: MODELS })
   eq('warm /models is 200', again.status, 200)
   ok('warm serves cache (no new resolveModel)', h.calls.resolveModel === before, `${before} -> ${h.calls.resolveModel}`)
+}
+
+// ── Group 1b: a slow llm service still gets the bounded 503, never a hang ──
+{
+  const h = await freshHost({ slowModelsMs: 4000 })
+  const MODELS = '/api/model-picker/models'
+  const t0 = Date.now()
+  const cold = await call(h.routes, MODELS, { url: MODELS, wait: 3200 })
+  const coldMs = Date.now() - t0
+  eq('slow collect: first request is 503', cold.status, 503)
+  ok('slow collect: the wait is bounded (~3s)', coldMs < 4000, coldMs + 'ms')
+  eq('slow collect: body says unavailable', cold.json?.error, 'model facts unavailable')
 }
 
 // ── Group 2: collect failure → 503 + backoff (no per-request re-collect) ──
@@ -287,31 +299,76 @@ const totalRows = (r) => (r.json?.rows ?? []).length
 }
 
 {
-  // Neither method present: no throw, rows still built from listModels, and the
-  // dim de-dup set stays populated (it feeds discovery, so it must not go empty
-  // just because metadata resolution is unavailable).
+  // Neither method present: no throw, and rows still come from `listModels` —
+  // a model that advertises its own modalities is still badgeable without the
+  // host's resolver.
   const h = await freshHost({ resolver: 'none' })
   const warm = await waitWarm(h.routes, ROWS)
   ok('neither: still warms to 200 (no throw)', !!warm)
   eq('neither: resolveModel not called', h.calls.resolveModel, 0)
   eq('neither: resolveModelInfo not called', h.calls.resolveModelInfo, 0)
   ok('neither: rows still built from listModels', totalRows(warm) > 0, `rows=${totalRows(warm)}`)
-  ok('neither: provider mappings still produced', (warm?.json?.providers ?? []).length > 0)
+  ok('neither: rows carry the model-declared modalities',
+    (warm?.json?.rows ?? []).some((row) => row.id === 'deepseek-v4-flash' && row.input?.includes('text')))
 }
 
-// ── Group 8: no temp files left behind by the dim bridge ──
-// The old path mkdtemp'd a directory and redirected the child's stdout into it,
-// which stranded a ~10MB copy (apiKey previews included) whenever the host was
-// killed before the callback ran its finally. The pipe path must not create
-// anything under tmpdir() at all.
+// ── Group 8: the removed dim bridge stays removed ──
+// Prices, output caps, release dates and the discovery list were published but
+// never rendered anywhere in the client. Re-adding them means re-adding a
+// subprocess, so the payload shape is asserted rather than trusted.
 {
-  const { readdirSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const before = readdirSync(tmpdir()).filter((n) => n.startsWith('dsh-models-dim-')).length
   const h = await freshHost()
-  await waitWarm(h.routes, ROWS)
-  const after = readdirSync(tmpdir()).filter((n) => n.startsWith('dsh-models-dim-')).length
-  eq('collect leaves no dsh-models-dim-* directory in tmpdir', after, before)
+  const warm = await waitWarm(h.routes, ROWS)
+  const payload = warm?.json ?? {}
+  ok('payload carries no discovery list', payload.discovered === undefined)
+  ok('the provider list is counts, not the old dim mapping', Array.isArray(payload.providers)
+    && payload.providers.every((entry) => typeof entry?.id === 'string' && typeof entry?.models === 'number')
+    && payload.providers.every((entry) => entry.dim === undefined))
+  ok('payload carries no dim status', payload.dim === undefined)
+  const row = (payload.rows ?? [])[0] ?? {}
+  ok('rows carry no price', row.price === undefined)
+  ok('rows carry no maxOut', row.maxOut === undefined)
+  ok('rows carry no release date', row.released === undefined)
+}
+
+// ── Group 9: facts are resolved once per route, reused on the next collect ──
+// resolveModelInfo is the expensive half of a collect (~160ms for 414 models on
+// the real host). The memo has to survive a rebuild, and a miss has to be
+// retried rather than cached.
+{
+  const host = await import(HOST_PATH + '?fresh=' + Math.random().toString(36).slice(2))
+  const { llm, calls } = makeLlm({ resolver: 'infoOnly' })
+  const first = await host.collectFacts(llm)
+  const resolvedOnce = calls.resolveModelInfo
+  ok('collect resolves facts on the first pass', resolvedOnce > 0, `resolveModelInfo=${resolvedOnce}`)
+  // The stub resolves `deepseek-v4-flash` and throws for `ghost`. A hit is
+  // memoized; a miss must be retried, so the second pass costs exactly the one
+  // ghost call and nothing for the model that succeeded.
+  const second = await host.collectFacts(llm)
+  eq('second collect re-resolves only the resolver miss', calls.resolveModelInfo, resolvedOnce + 1)
+  eq('second collect builds the same rows', JSON.stringify(second.rows), JSON.stringify(first.rows))
+}
+
+// ── Group 9b: a partial collect is marked, so the route can rebuild it soon ──
+{
+  const host = await import(HOST_PATH + '?fresh=' + Math.random().toString(36).slice(2))
+  const providers = [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'zhipu', name: 'GLM' }]
+  const { llm } = makeLlm({ resolver: 'infoOnly', providers })
+  const whole = await host.collectFacts(llm)
+  eq('a collect where every provider answers is complete', whole.complete, true)
+  const broken = await host.collectFacts({ ...llm, listModels: async (id) => { if (id === 'zhipu') throw new Error('not ready'); return llm.listModels(id) } })
+  eq('a provider that throws marks the payload partial', broken.complete, false)
+  ok('the other providers still contribute rows', broken.rows.length > 0, `rows=${broken.rows.length}`)
+}
+
+// ── Group 10: an oversized subagent body is refused, not buffered ──
+{
+  const h = await freshHost()
+  const SUB = '/api/model-picker/subagent'
+  const huge = JSON.stringify({ provider: 'p', model: 'm', pad: 'x'.repeat(70 * 1024) })
+  const r = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: huge })
+  eq('oversized POST → 413', r.status, 413)
+  eq('oversized POST body', r.json?.error, 'body too large')
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

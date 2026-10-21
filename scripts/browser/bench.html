@@ -42,7 +42,7 @@
   window.fetch = async (url) => {
     const u = String(url)
     if (u.includes('/api/model-picker/subagent')) return new Response(JSON.stringify({ok:true,route:null}),{status:200,headers:{'content-type':'application/json'}})
-    return new Response(JSON.stringify({ok:true,rows:factsRows,discovered:[]}),{status:200,headers:{'content-type':'application/json'}})
+    return new Response(JSON.stringify({ok:true,rows:factsRows}),{status:200,headers:{'content-type':'application/json'}})
   }
 
   const React = window.React
@@ -78,15 +78,20 @@
   const root = createRoot(document.getElementById('app'))
 
   const marks = []
-  const timeIt = async (label, fn) => {
+  const timeIt = async (label, fn, setup) => {
     const runs = []
+    let dc = 0, dr = 0
     for (let i = 0; i < 7; i++) {
+      if (setup) { await setup(); }
+      const c0 = commits, r0 = renderMs
       const t0 = performance.now()
       await fn()
       runs.push(performance.now() - t0)
+      dc = commits - c0
+      dr = renderMs - r0
     }
     runs.sort((a,b)=>a-b)
-    marks.push({ label, median: runs[3], min: runs[0], max: runs[6] })
+    marks.push({ label, median: runs[3], min: runs[0], max: runs[6], commits: Math.round(dc / 7), render: dr / 7 })
   }
   // flushSync commits synchronously, so the measurement is React's own work
   // rather than the next animation frame (a 2-rAF wait floors every number at
@@ -102,27 +107,40 @@
   const t0 = performance.now()
   root.render(h(React.Profiler, { id:'picker', onRender }, h(Comp, { ...props, locked:false })))
   await reactCommit()
-  marks.push({ label:'mount (trigger only)', median: performance.now()-t0, min:0, max:0 })
+  marks.push({ label:'mount (trigger only)', median: performance.now()-t0, min:0, max:0, commits: commits, render: renderMs })
   await wait(80)
 
-  // open popup
-  await timeIt('open popup (grouped list)', async () => {
+  // Long tasks during the open: the frame budget a user actually feels.
+  const longTasks = []
+  try {
+    new PerformanceObserver((list) => { for (const e of list.getEntries()) longTasks.push(e.duration) })
+      .observe({ entryTypes: ['longtask'] })
+  } catch {}
+
+  // open popup — timed without any sleep: the click's synchronous commit is the
+  // cost the user waits on; the outer waits in the old harness (3 × 10ms) were
+  // measured as if they were render work.
+  const closePicker = async () => {
     const trg = document.querySelector('.dsh-mp2-triggerLeft')
-    trg.click(); await wait(10)
-    trg.click(); await wait(10)          // ensure closed
-    sync(() => trg.click()); await wait(10)
-  })
+    sync(() => trg.click())
+  }
+  await timeIt('open popup (grouped list)', async () => {
+    sync(() => document.querySelector('.dsh-mp2-triggerLeft').click())
+  }, closePicker)
+  // The open measurement leaves the popup closed (the timer only covers the
+  // open); reopen it for the keystroke steps that need a search box.
+  if (!document.querySelector('.dsh-mp2-list')) sync(() => document.querySelector('.dsh-mp2-triggerLeft').click())
   const rowsInDom = document.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
   say(`rows in DOM: ${rowsInDom}`)
 
   // keystroke (debounce already settles inside the 380ms window)
-  await timeIt('keystroke → filtered (incl. 300ms debounce)', async () => {
+  await timeIt('keystroke → settled (incl. debounce)', async () => {
     setInput(document.querySelector('.dsh-mp2-search'), 'm 1')
     await wait(340)
     sync(() => {})                       // commit whatever the debounce queued
   })
 
-  await timeIt('clear query (incl. 300ms debounce)', async () => {
+  await timeIt('clear query → settled', async () => {
     setInput(document.querySelector('.dsh-mp2-search'), '')
     await wait(340)
     sync(() => {})
@@ -147,21 +165,20 @@
 
   // close/open cycle = the reopen cost a user feels most often
   await timeIt('close + reopen', async () => {
-    const trg = document.querySelector('.dsh-mp2-triggerLeft')
-    trg.click(); await wait(10)
-    sync(() => trg.click()); await wait(10)
-  })
+    sync(() => document.querySelector('.dsh-mp2-triggerLeft').click())
+  }, async () => { sync(() => document.querySelector('.dsh-mp2-triggerLeft').click()) })
 
   say('')
-  say('interaction'.padEnd(32) + 'median'.padStart(10) + 'min'.padStart(9) + 'max'.padStart(9))
-  for (const m of marks) say(m.label.padEnd(32) + (m.median.toFixed(2)+'ms').padStart(10) + (m.min.toFixed(2)+'ms').padStart(9) + (m.max.toFixed(2)+'ms').padStart(9))
+  say('interaction'.padEnd(34) + 'median'.padStart(10) + 'min'.padStart(9) + 'max'.padStart(9))
+  for (const m of marks) say(m.label.padEnd(34) + (m.median.toFixed(2)+'ms').padStart(10) + (m.min.toFixed(2)+'ms').padStart(9) + (m.max.toFixed(2)+'ms').padStart(9))
   say('')
   say(`store subscribe/unsubscribe: ${subscribeCalls} / ${unsubscribeCalls}`)
   say(`directory.load() calls: ${loadCalls}`)
   say(`React commits: ${commits}, cumulative render: ${renderMs.toFixed(1)}ms`)
+  say(`long tasks during bench: ${longTasks.length}${longTasks.length ? ' (max ' + Math.max(...longTasks).toFixed(1) + 'ms)' : ''}`)
   const mem = performance.memory ? ` | JS heap: ${(performance.memory.usedJSHeapSize/1048576).toFixed(1)}MB` : ''
   say(`DOM nodes total: ${document.getElementsByTagName('*').length}${mem}`)
-  window.__BENCH__ = { marks, subscribeCalls, unsubscribeCalls, loadCalls, commits, renderMs, rowsInDom }
+  window.__BENCH__ = { marks, subscribeCalls, unsubscribeCalls, loadCalls, commits, renderMs, rowsInDom, longTasks }
 })().catch(e => { document.getElementById('out').textContent = 'ERROR: ' + (e && e.stack || e) })
 </script>
 </body>

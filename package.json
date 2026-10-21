@@ -1,7 +1,7 @@
 {
   "name": "dsh-models",
-  "version": "0.1.4",
-  "description": "Model menu for the dsh web GUI: search-first model picker + reasoning-effort selector, per-session subagent model routing, dim-powered price badges and new-model discovery, and a settings-page management card",
+  "version": "0.1.5",
+  "description": "Model menu for the dsh web GUI: search-first model picker + reasoning-effort selector, per-session subagent model routing, runtime context/vision badges, and a settings-page management card",
   "type": "module",
   "scripts": {
     "test": "node scripts/host-route.mjs && node scripts/interaction.mjs"
@@ -20,7 +20,6 @@
     "README.md",
     "README.zh.md",
     "intro.png",
-    "screenshot.png",
     "zone-effort.png",
     "zone-subagent.png",
     "zone-picker.png",
@@ -59,10 +58,11 @@
       "platform": "web"
     },
     "compatibility": {
-      "dsh": "^0.2.0-rc.1 || ^0.2.0-rc.2 || ^0.2.1-alpha.3",
+      "dsh": "^0.2.0-rc.1 || ^0.2.0-rc.2 || ^0.2.1-alpha.3 || ^0.2.1-rc.2",
       "dshReleases": {
         "0.2.0-rc.2": "compatible",
-        "0.2.1-alpha.3": "compatible"
+        "0.2.1-alpha.3": "compatible",
+        "0.2.1-rc.2": "compatible"
       },
       "dshOperations": {
         "0.2.0-rc.2": {

@@ -27,7 +27,7 @@
 **主模型选择 / Main Model Picker**
 
 <div align="center">
-  <img src="zone-picker.png" alt="Main model picker: search, provider column, price badges" width="720" />
+  <img src="zone-picker.png" alt="Main model picker: search, provider column, context-window badges" width="720" />
 </div>
 
 ## In one line
@@ -47,20 +47,19 @@ A **three-zone trigger button** splits three concerns into three popups:
 
 | Zone | Click | Popup content |
 |------|-------|---------------|
-| **Left** (model name) | Opens the model picker | Search box (auto-focused), provider column, model list with price badges and `dim` discovery rows |
+| **Left** (model name) | Opens the model picker | Search box (auto-focused), provider column, model list with context-window and vision badges |
 | **Middle** (subagent icon) | Opens the subagent picker | Per-session model override for subagents (depth ≥ 1) |
 | **Right** (effort) | Opens the effort picker | Available reasoning-effort levels |
 
-Plus a settings-page 「模型选择」 card: discovery master switch,
-ignore/restore for discovered models, hidden-model management — linked live
-with the picker.
+Plus a settings-page 「模型选择」 card: picker background color and
+hidden-model management — linked live with the picker.
 
 ## Fork attribution
 
 Upstream: [ttmouse/dsh-model-picker](https://github.com/ttmouse/dsh-model-picker)
 (MIT). This repo renames the package to `dsh-models` and maintains the
-enhanced build (subagent routing, `dim` bridge, settings card, zh/en locale,
-custom background color, theme readability fixes). Routes
+enhanced build (subagent routing, runtime model facts, settings card, zh/en
+locale, custom background color, theme readability fixes). Routes
 (`/api/model-picker/…`) and `dsh.modelPicker.*` storage keys keep their
 upstream names so existing preferences migrate seamlessly.
 
@@ -88,7 +87,8 @@ dsh plugin --profile web add git+https://github.com/taxueseek/dsh-models.git
 
 | dsh-models | Harness | Notes |
 | --- | --- | --- |
-| 0.1.4 | **0.2.1-alpha.3 (current, running)** | Virtualized model list + dim refresh throttle; seat and route surfaces unchanged. |
+| 0.1.5 | **0.2.1-rc.2 (current, running)** | Facts come from the Host `llm` service only; no subprocess, no external CLI. |
+| 0.1.4 | 0.2.1-alpha.3 | Virtualized model list + dim refresh throttle; seat and route surfaces unchanged. |
 | 0.1.0 | 0.2.0-rc.2 (measured) | Code-identical to the enhanced build running in production; client resolves against the official 0.2.0 slot roster. |
 
 Requires Node.js ≥ 22.19 (the floor the picker is developed and tested on).
@@ -107,31 +107,44 @@ What was actually checked on 0.2.0-rc.2 (this code, pre-rename build):
 ## Configuration
 
 No host-side config knobs yet — the bundle entry carries no `config` block.
-User preferences (discovery switch, ignored/discovered models, hidden models,
-background color, per-session subagent routes) are managed from the
-settings-page card and the picker itself.
+User preferences (hidden models, background color, per-session subagent
+routes) are managed from the settings-page card and the picker itself.
 
-## The `dim` bridge (optional)
+## Model facts
 
-When a `dim` CLI is present (`dim` on `PATH` or `~/.local/bin/dim`), the host
-merges its catalog into the model facts: price badges, `maxOut`/`released`
-facts, and discovery rows for models `dim` knows that the dsh directory does
-not (capped at 30 per provider, newest first). Without `dim` the picker works
-exactly like upstream — the bridge degrades to directory-only facts.
+The catalog the picker reads carries id / name / description / reasoning only.
+The host half republishes the context window and input modalities from the
+Host's own `llm` service (`listModels` + `resolveModelInfo`) at
+`/api/model-picker/models`, so each row badges itself without a round trip per
+model. Facts are memoized per route across rebuilds, and a rebuild marks itself
+partial when a provider was not ready — the browser half then asks again
+instead of showing that provider without badges for the session.
+
+There is no external process and no optional CLI to install: the picker's
+facts are entirely a view of the host it runs in.
+
+Earlier versions also spawned the `dim` CLI twice per refresh to decorate rows
+with prices and to surface a "new model" list. Measured on this machine, that
+cost 2 child processes, 1.3 s of wall time (~1.8 s of CPU) and 11.6 MB of JSON per refresh — with a
+37 ms synchronous `JSON.parse` on the host's event loop — to publish a price
+field no surface rendered and discovery rows whose provider joins were fuzzy
+enough to route models to the wrong provider.
 
 ## Tests & performance
 
 - **`npm test`** — two pure-Node suites: `scripts/host-route.mjs` drives the
   real route handlers (facts cache, subagent route, error guards),
   `scripts/interaction.mjs` renders the picker in jsdom and drives
-  open/search/favorite/effort/virtual-window — 92 checks total. They SKIP
-  cleanly when the harness peer deps are absent, so the suite stays green on
-  any machine.
-- **Non-blocking cold start** — a cold `/api/model-picker/models` cache answers
-  a fast 503 while the catalog refresh runs in the background (measured: first
-  response ~3 ms, warm 200 within ~3 s); the client retries that 503 with
-  backoff, so price badges appear as soon as the facts land. Warm caches are
-  served stale-while-revalidate.
+  open/search/favorite/effort/virtual-window/settings-card — 123 checks total.
+  They SKIP
+  cleanly when the harness peer deps are absent, and they never touch the
+  network or a subprocess, so the suite is deterministic and stays green on any
+  machine (measured: 19.6 s → 0.9 s of CPU after the `dim` bridge left).
+- **Bounded cold start** — a cold `/api/model-picker/models` cache waits up to
+  3 s for the collect already in flight, so the first open after a restart
+  usually gets facts in the same request (measured first payload 3.60 s →
+  2.5–3.3 s); only a slower catalog falls back to the fast 503 the browser
+  retries once. Warm caches are served stale-while-revalidate.
 - **Virtualized list** — the popup mounts only the rows around the viewport
   (~13 of 310 live) and pads the remainder with two spacer divs, so total
   height, the scrollbar and every offset stay exact; the section label of the
@@ -140,7 +153,5 @@ exactly like upstream — the bridge degrades to directory-only facts.
   ms median, 310 → 13 rows mounted, 5506 → 1170 DOM nodes**; in the real-
   browser bench, cumulative React render across a full interaction session
   **243 → 65 ms**. Row heights follow whether a row shows its description line
-  (38/50 px), so the scroll math never re-lays-out. The host's `dim` refresh
-  went 60 s → 10 min — a model catalog that turns over in days no longer costs
-  ~1.5 s of CPU per minute. Full details in the
+  (38/50 px), so the scroll math never re-lays-out. Full details in the
   [CHANGELOG](CHANGELOG.md).

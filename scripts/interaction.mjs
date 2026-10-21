@@ -166,17 +166,17 @@ ok('stylesheet injected', !!document.getElementById('dsh-models-style'))
 
 // ── open the model picker ──
 await act(async () => { document.querySelector('.dsh-mp2-triggerLeft').click() })
-await flush(360)
+await flush(150)
 const rowsOpen = document.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
 ok('model popup opens with rows', rowsOpen > 0, 'rows=' + rowsOpen)
 
 // ── search narrows ──
 await act(async () => { setInputValue(document.querySelector('.dsh-mp2-search'), 'glm') })
-await flush(400)
+await flush(150)
 const rowsSearch = document.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
 ok('search "glm" narrows to the GLM row', rowsSearch === 1, 'rows=' + rowsSearch)
 await act(async () => { setInputValue(document.querySelector('.dsh-mp2-search'), '') })
-await flush(400)
+await flush(150)
 
 // ── favorite toggle ──
 await act(async () => { const star = document.querySelector('.dsh-mp2-option .dsh-mp2-star'); if (star) star.click() })
@@ -216,8 +216,11 @@ ok('no shadowed call "void setSubagentRoute(sessionId"', !/void\s+setSubagentRou
 // stylesheet source.
 ok('group header is sticky again (upstream had position:sticky)', /\.dsh-mp2-groupHeader\{position:sticky/.test(src))
 ok('unselected rows collapse the check column', /\.dsh-mp2-option:not\(\.dsh-mp2-selected\)\s*\.dsh-mp2-check\{flex-basis:0;width:0\}/.test(src))
-ok('dim tag uses the real --dsw- theme token', /\.dsh-mp2-dimtag\{[^}]*color:var\(--dsw-alias-brand-primary\)/.test(src))
 ok('no stray --dsh-alias- token remains', !/--dsh-alias-/.test(src))
+// The dim bridge is gone: no provenance chip, no subprocess, no discovery list.
+// A re-introduction would bring back a ~1.3s child process per refresh.
+ok('the dim tag is gone', !/dsh-mp2-dimtag/.test(src))
+ok('the host half spawns no child process', !/child_process/.test(readFileSync(join(root, 'lib/host.js'), 'utf8')))
 
 // ── the store subscription is not re-created per render ──
 // Inline arrows here made React tear down and re-establish the subscription on
@@ -305,6 +308,86 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
   clearHost.remove()
 }
 
+// ── settings card: catalog list + hide/restore round trip ──
+// The card lost its dim discovery section; it now renders the background picker
+// and the catalog list only. It writes the same local preference store the
+// picker reads, so a hide here has to reach the picker without a reload.
+{
+  const card = captured['web-ui.plugin.item']
+  ok('settings card registered', !!card && typeof card.Component === 'function')
+  const cardHost = document.createElement('div')
+  document.body.appendChild(cardHost)
+  const cardRoot = createRoot(cardHost)
+  await act(async () => { cardRoot.render(React.createElement(card.Component)) })
+  await flush(60)
+
+  ok('settings card renders its title', cardHost.querySelector('.dsh-mp2-setTitle') !== null)
+  ok('settings card renders the background row', cardHost.querySelector('.dsh-mp2-bgInput') !== null)
+  const items = () => [...cardHost.querySelectorAll('.dsh-mp2-setItem')]
+  ok('settings card lists the catalog models', items().length === 2, 'items=' + items().length)
+
+  const hide = items()[0].querySelector('.dsh-mp2-setBtn')
+  ok('a catalog row offers Hide', hide !== null && hide.textContent === 'Hide', hide?.textContent)
+  await act(async () => { hide.click() })
+  await flush(50)
+  ok('hiding writes the hidden preference',
+    (dom.window.localStorage.getItem('dsh.modelPicker.hidden') ?? '').includes('deepseek/deepseek-chat'),
+    dom.window.localStorage.getItem('dsh.modelPicker.hidden'))
+  const restore = items().find((el) => el.textContent.includes('deepseek-chat'))?.querySelector('.dsh-mp2-setBtn')
+  ok('the row flips to Restore', restore !== null && restore.textContent === 'Restore', restore?.textContent)
+
+  await act(async () => { restore.click() })
+  await flush(50)
+  eq('restoring clears the hidden preference', dom.window.localStorage.getItem('dsh.modelPicker.hidden'), '[]')
+
+  await act(async () => { cardRoot.unmount() })
+  cardHost.remove()
+}
+
+// ── the subagent popup stays open for its own affordances ──
+// Its outside-click guard watched the list element only. The search box, the
+// header and the 「inherit」 button all live outside that element, so clicking
+// the search box closed the popup, and clicking 「inherit」 unmounted the button
+// on mousedown — the click never fired, making that action mouse-unreachable.
+{
+  const subHost = document.createElement('div')
+  document.body.appendChild(subHost)
+  const subRoot = createRoot(subHost)
+  await act(async () => { subRoot.render(React.createElement(seat.Component, { ...seat.spec.inject('sess-subpop'), locked: false })) })
+  await flush(60)
+  const subTrigger = subHost.querySelector('.dsh-mp2-triggerSub')
+  ok('subagent trigger rendered', subTrigger !== null)
+  await act(async () => { subTrigger.click() })
+  await flush(60)
+  const subMenu = () => subHost.querySelector('.dsh-mp2-subagentList')
+  ok('subagent popup opens', subMenu() !== null)
+
+  const mousedown = (el) => act(async () => { el.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true })) })
+  await mousedown(subHost.querySelector('.dsh-mp2-menuEffort .dsh-mp2-search'))
+  ok('mousedown in the search box keeps the popup open', subMenu() !== null)
+
+  const inherit = subHost.querySelector('.dsh-mp2-subagentHint .dsh-mp2-setBtn')
+  ok('inherit button rendered', inherit !== null)
+  await mousedown(inherit)
+  ok('mousedown on 「inherit」 keeps the popup open', subMenu() !== null)
+  ok('the inherit button survives to its click', document.contains(inherit))
+
+  globalThis.__subagentPosts.length = 0
+  await act(async () => { inherit.click() })
+  await flush(60)
+  ok('clicking 「inherit」 clears the route on the host', globalThis.__subagentPosts.length === 1 && globalThis.__subagentPosts[0] === null,
+    JSON.stringify(globalThis.__subagentPosts))
+
+  // A genuine outside click still closes it.
+  await act(async () => { subTrigger.click() })
+  await flush(60)
+  await mousedown(document.body)
+  ok('an outside mousedown still closes the popup', subMenu() === null)
+
+  await act(async () => { subRoot.unmount() })
+  subHost.remove()
+}
+
 // ── IME composition must not filter mid-word ──
 // Chinese/Japanese/Korean input fires onChange for every keystroke of an
 // in-progress word. Filtering on those renders "no match" for text the user has
@@ -317,7 +400,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
   await act(async () => { imeRoot.render(React.createElement(seat.Component, { ...seat.spec.inject('sess-ime'), locked: false })) })
   await flush(60)
   await act(async () => { imeHost.querySelector('.dsh-mp2-triggerLeft').click() })
-  await flush(360)
+  await flush(150)
   const rowsBefore = imeHost.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
   ok('ime: popup opens with rows', rowsBefore > 0, 'rows=' + rowsBefore)
 
@@ -331,7 +414,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
     type('z')
   })
   // Let every timer the filter could have queued fire.
-  await flush(400)
+  await flush(150)
   eq('ime: typing mid-composition does not filter', imeHost.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length, rowsBefore)
   eq('ime: the input still shows the in-progress text', box.value, 'z')
 
@@ -379,7 +462,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
   await act(async () => { vRoot.render(React.createElement(seat.Component, { ...seat.spec.inject('sess-virtual'), locked: false })) })
   await flush(60)
   await act(async () => { vHost.querySelector('.dsh-mp2-triggerLeft').click() })
-  await flush(360)
+  await flush(150)
 
   const vlist = vHost.querySelector('.dsh-mp2-list')
   ok('virtual: popup opened', vlist !== null)
@@ -437,7 +520,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
     setter.call(vsearch, 'valpha 3')
     vsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
-  await flush(400)
+  await flush(150)
   const searched = windowRows()
   // 'valpha 3' matches Valpha 3 and Valpha 30-39 — a deterministic 11.
   ok('virtual: search narrows the windowed list', searched === 11, 'rows=' + searched)
@@ -446,7 +529,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
     setter.call(vsearch, '')
     vsearch.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
-  await flush(400)
+  await flush(150)
 
   // The subagent popup windows the same full catalog.
   await act(async () => { vHost.querySelector('.dsh-mp2-triggerSub').click() })

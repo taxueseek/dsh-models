@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.1.5 — 2026-10-21
+
+The external dependency is gone, and with it the largest recurring cost this
+plugin had. Every number below was measured on this machine against the live
+host (`dsh web` on 0.2.1-rc.2, 26 providers) or in the real-browser bench
+(Chromium, `flushSync` timing, 19 providers / 276 models).
+
+### Removed: the `dim` bridge
+
+The host used to spawn the `dim` CLI twice per refresh to decorate rows with
+prices and to list "new models". Measured before removal:
+
+- **2 child processes, every 10 minutes**: `model list` 0.54s / 1.35MB and
+  `provider list` 0.76s / 10.25MB (1.3s wall, ~1.8s of CPU per refresh). A page
+  that stays open all day asks for a refresh 144 times: ~2 minutes of wall time
+  and ~4 minutes of child CPU, plus 1.7GB of JSON over the pipe.
+- **37ms of synchronous `JSON.parse` on the host's event loop** per refresh for
+  the 10MB dump — a stall in every SSE stream the GUI was rendering.
+- **What it bought was not on screen.** `price` covered 47 of 414 rows (11%),
+  `maxOut` 121, `released` 41 — and the browser half never rendered any of the
+  three (`ModelFacts` reads `contextWindow` and `input` only). The 56
+  "discovered" rows came from heuristic provider joins: 6 of the 11 matched
+  providers matched by name/overlap rather than id (`workbuddy` ← DimAgent
+  OAuth, `xiaomi` ← xiaomi-mimo, …), i.e. rows that route to a provider that
+  does not serve them.
+- **The cold path paid for it.** First payload after a restart took 3.60s
+  (503 at 0.11s, then the browser's 700/1400/2100ms retry chain), 1.3s of which
+  was the subprocess.
+
+Facts now come from the Host's own `llm` service only (`listModels` +
+`resolveModelInfo`), which covers every row the catalog serves: **414/414 rows**
+carry a context window and input modalities on the live host. No subprocess, no
+`~/.local/bin/dim` path pin, no 20s timeout, no 64MB stdout buffer, no discovery
+rows pointing at the wrong provider.
+
+### Performance
+
+- **Steady-state rebuild 0.16 → 0.11s of host CPU**, and the payload **69.3KB →
+  51.3KB** (-26%): the three never-rendered fields are gone. Per row, 167 → 134
+  bytes.
+- **Facts are memoized per route across rebuilds.** `resolveModelInfo` is the
+  expensive half of a collect; context windows and modalities are static per
+  model, so a rebuild now lists models and reuses what it already knows. A
+  resolver miss is still retried (it is not frozen into the cache), and entries
+  for routes the host dropped are pruned.
+- **Bounded cold start.** A cold cache now waits up to 3s for the collect
+  already in flight instead of answering 503 immediately and leaving the
+  browser to retry. Measured across restarts: first payload **3.60s → 2.5–3.3s**,
+  and the browser's own worst case (four retries at 700/1400/2100ms = 4.2s)
+  drops to one retry after 500ms, because the retry schedule no longer has to
+  be sized for a subprocess. The remaining spread is the providers' own model
+  listings, not this plugin; a still-slow catalog gets the same fast 503.
+- **The client repairs a payload that predates a provider.** A collect that runs
+  while a remote provider is still initializing skips it (measured: 6 of 21
+  providers missing from a boot-time pass; one provider answering with zero
+  models). The payload now carries per-provider model counts; when the catalog
+  shows a provider the facts did not see, the picker refetches once (throttled
+  to one attempt per 10s) instead of leaving that provider badge-less for the
+  session. Partial payloads are also kept for 15s, not 5 minutes.
+- **Facts refresh after five minutes instead of never.** The memo used to pin
+  the first response for the life of the page, so the settings card was a
+  snapshot of the mount.
+
+### Fixed
+
+- **The subagent popup closed on its own controls.** Its outside-click guard
+  watched the list element only, so a mousedown in the search box closed the
+  popup, and a mousedown on 「inherit main model」 unmounted the button before
+  its click could fire — that action was unreachable with a mouse. The guard now
+  watches the whole menu (verified in jsdom: search box, inherit button, and a
+  genuine outside click).
+- **Every arrow-key press forced a layout read.** The cursor path computed the
+  target offset from the layout and then queried the DOM and called
+  `scrollIntoView` — on a windowed list the row may not even be mounted, and the
+  call could scroll the page as well as the list. Both pickers now move the
+  cursor from layout offsets alone.
+- **The scroll handler walked the item list twice per frame** to compare the old
+  and new window. It now compares against the published window, one pass.
+- **The subagent route buffered an unbounded body.** Capped at 64KB; a larger
+  request is answered 413 without accumulating it.
+
+### Tests
+
+- `scripts/host-route.mjs`: 50 → 64. Adds the cold-start contract (first request
+  is already 200; a slow service still gets a bounded 503), the per-route facts
+  memo (a second collect resolves only the miss), partial-payload marking, the
+  provider-count list, and the 413 body cap. The suite no longer touches a
+  subprocess or the network: **19.6s → 0.9s of CPU across both suites, 13.4s → 8.0s wall**, and it
+  is deterministic instead of depending on whether `dim` is installed.
+- `scripts/interaction.mjs`: 42 → 59. Adds the subagent popup's three mousedown
+  paths (search box, inherit button, outside click), a settings-card section
+  (catalog list, hide/restore round trip through the preference store), and
+  replaces the `dim` tag assertion with an invariant that the bridge stays gone
+  (no `dimtag`, no `child_process` in the host half). The debounce-sized waits
+  are now 150ms instead of 360/400ms, matching the 80ms debounce they cover.
+- `scripts/perf.mjs` / `scripts/browser/bench.html`: the `dim` discovery fixture
+  is gone; the bench times the open without the three 10ms sleeps that used to
+  be counted as render work (real numbers: **open 1.2ms median, reopen 1.4ms,
+  arrow 1.6–4.0ms, 331 DOM nodes, 0 long tasks** — all inside the noise band
+  before and after, so the client work here is correctness, not speed).
+
 ## 0.1.4 — 2026-10-17
 
 Two measured wins, both against the live host on this machine. The picker's

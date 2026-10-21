@@ -74,7 +74,6 @@ const TOTAL = GROUPS.reduce((n, g) => n + g.models.length, 0)
 
 const factsRows = []
 for (const g of GROUPS) for (const m of g.models) factsRows.push({ provider: g.id, id: m.id, contextWindow: [128000, 200000, 1000000][m.id.length % 3], input: ['text', 'image'] })
-const discovered = Array.from({ length: 57 }, (_, i) => ({ provider: 'opencode-go', dimProvider: 'OpenCode', id: 'new-model-' + i, name: 'New Model ' + i, released: '2026-0' + (1 + (i % 9)) + '-01', price: { input: 0.5, output: 1.5 }, contextWindow: 200000 }))
 
 const snapshot = {
   current: { provider: 'commandcode', model: 'commandcode-model-3', reasoningEffort: 'high' },
@@ -90,7 +89,7 @@ const store = { subscribe(fn) { listeners.add(fn); return () => listeners.delete
 globalThis.fetch = async (url) => {
   const u = String(url)
   if (u.includes('/api/model-picker/subagent')) return { ok: true, status: 200, json: async () => ({ ok: true, route: null }) }
-  return { ok: true, status: 200, json: async () => ({ ok: true, rows: factsRows, discovered }) }
+  return { ok: true, status: 200, json: async () => ({ ok: true, rows: factsRows }) }
 }
 
 // Seed a usage history so the 常用/排序 paths do real work instead of hitting
@@ -153,7 +152,7 @@ const setInputValue = (el, value) => {
 const flush = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 
 console.log('perf.mjs — dsh-models browser-half perf')
-console.log(`directory: ${GROUPS.length} providers / ${TOTAL} models, ${discovered.length} dim discoveries, 200 usage records`)
+console.log(`directory: ${GROUPS.length} providers / ${TOTAL} models, 200 usage records`)
 
 let mountMs = 0
 {

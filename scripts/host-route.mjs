@@ -70,8 +70,9 @@ function freshHost(llmOverrides) {
     const routes = new Map()
     const disposers = []
     const dispatch = { 'agent/request': [] }
-    const ons = { 'session/disposed': [] }
-    const sessions = {}
+    const ons = { 'session/disposed': [], 'agent/created': [], dispose: [] }
+    const sessionMap = new Map()
+    const sessions = { get: (id) => sessionMap.get(id) }
     const ctx = {
       inject(names, cb) {
         const scope = { llm, sessions }
@@ -93,12 +94,12 @@ function freshHost(llmOverrides) {
       on(name, handler) { (ons[name] ||= []).push(handler); let alive = true; return () => { if (alive) { alive = false; const a = ons[name]; const i = a.indexOf(handler); if (i >= 0) a.splice(i, 1) } } },
     }
     host.apply(ctx)
-    return { host, routes, disposers, dispatch, ons, calls, llm }
+    return { host, routes, disposers, dispatch, ons, calls, llm, sessionMap }
   })
 }
 
-function mockReq({ method = 'GET', url, body } = {}) {
-  const chunks = body === undefined ? [] : [Buffer.from(body)]
+function mockReq({ method = 'GET', url, body, chunks: rawChunks } = {}) {
+  const chunks = rawChunks !== undefined ? rawChunks : (body === undefined ? [] : [Buffer.from(body)])
   return { method, url, async *[Symbol.asyncIterator]() { for (const c of chunks) yield c } }
 }
 function mockRes({ throwOnEnd = false } = {}) {
@@ -212,39 +213,73 @@ console.log('host-route.mjs — dsh-models host-half tests')
   eq('GET after DELETE → null', (await call(h.routes, SUB, { url: U })).json?.route, null)
 }
 
-// ── Group 5: agent/request waterfall override + session cleanup ──
+// ── Group 5: agent/created subagent routing (DSH 0.2.3+ model.select) + session/disposed ──
 {
   const h = await freshHost()
   const SUB = '/api/model-picker/subagent'
-  const sid = 'sess-wf'
-  const U = SUB + '?sessionId=' + sid
+  const rootSid = 'parent-sess-5'
+  const childSid = 'child-sess-5'
+  const grandSid = 'grand-sess-5'
+  h.sessionMap.set(rootSid, { id: rootSid, header: { id: rootSid, delegationDepth: 0 } })
+  h.sessionMap.set(childSid, { id: childSid, header: { id: childSid, parentSession: rootSid, delegationDepth: 1 } })
+  h.sessionMap.set(grandSid, { id: grandSid, header: { id: grandSid, parentSession: childSid, delegationDepth: 2 } })
+
+  const U = SUB + '?sessionId=' + rootSid
   await call(h.routes, SUB, { method: 'POST', url: U, body: JSON.stringify({ provider: 'deepseek', model: 'chosen', reasoningEffort: 'high' }) })
-  const wf = h.dispatch['agent/request'][0]
-  ok('waterfall handler registered', typeof wf === 'function')
 
-  // depth 0 → passthrough (no override)
-  let seen, called
-  const next0 = (arg) => { seen = arg ?? null }
-  wf({ agent: { options: { subagentDepth: 0 }, session: { id: sid } } }, next0)
-  eq('depth 0 passes through untouched', seen, null)
+  // Must NOT register deprecated agent/request override (throws in DSH 0.2.3+)
+  eq('no deprecated agent/request listener', h.dispatch['agent/request'].length, 0)
+  const onCreated = h.ons['agent/created'][0]
+  ok('agent/created handler registered', typeof onCreated === 'function')
 
-  // depth >= 1 with no route for a different session → passthrough
-  seen = undefined; called = false
-  wf({ agent: { options: { subagentDepth: 2 }, session: { id: 'other' } }, provider: 'orig', model: 'orig' }, (arg) => { called = true; seen = arg })
-  ok('no route → passthrough (next() with no override)', called && seen === undefined)
+  const makeAgent = (sid, opts = {}, headerExtra = {}) => {
+    const selected = []
+    const session = h.sessionMap.get(sid) ?? { id: sid, header: { id: sid, ...headerExtra } }
+    return {
+      agent: {
+        options: opts,
+        session,
+        model: { select: (s) => selected.push(s) },
+      },
+      selected,
+    }
+  }
 
-  // depth >= 1 with a route → override provider/model/effort
-  seen = undefined
-  wf({ agent: { options: { subagentDepth: 1 }, session: { id: sid } }, provider: 'orig', model: 'orig' }, (arg) => { seen = arg })
-  eq('override provider', seen?.provider, 'deepseek')
-  eq('override model', seen?.model, 'chosen')
-  eq('override effort', seen?.reasoningEffort, 'high')
+  // depth 0 → untouched
+  if (typeof onCreated === 'function') {
+    const a0 = makeAgent(rootSid, { subagentDepth: 0 })
+    onCreated({ agent: a0.agent })
+    eq('depth 0 not overridden', a0.selected.length, 0)
 
-  // session disposed → route removed → passthrough again
-  h.ons['session/disposed'].forEach((fn) => fn({ id: sid }))
-  seen = undefined; called = false
-  wf({ agent: { options: { subagentDepth: 1 }, session: { id: sid } }, provider: 'orig', model: 'orig' }, (arg) => { called = true; seen = arg })
-  ok('after dispose → passthrough (next() with no override)', called && seen === undefined)
+    // depth 1 child referencing parentSession → selects parent route
+    const a1 = makeAgent(childSid, { subagentDepth: 1 })
+    onCreated({ agent: a1.agent })
+    eq('child selects 1 route', a1.selected.length, 1)
+    eq('child override provider', a1.selected[0]?.provider, 'deepseek')
+    eq('child override model', a1.selected[0]?.model, 'chosen')
+    eq('child override effort', a1.selected[0]?.reasoningEffort, 'high')
+
+    // cold-resumed child (options.subagentDepth omitted, header.delegationDepth = 1) → still selected
+    const aResume = makeAgent(childSid, {})
+    onCreated({ agent: aResume.agent })
+    eq('resumed child selects via header.delegationDepth', aResume.selected[0]?.model, 'chosen')
+
+    // nested depth 2 grandchild → walks parentSession chain to rootSid
+    const a2 = makeAgent(grandSid, { subagentDepth: 2 })
+    onCreated({ agent: a2.agent })
+    eq('grandchild inherits root subagent route', a2.selected[0]?.model, 'chosen')
+
+    // unrelated child → untouched
+    const aOther = makeAgent('other-child', { subagentDepth: 1 }, { parentSession: 'other-root', delegationDepth: 1 })
+    onCreated({ agent: aOther.agent })
+    eq('unrelated child untouched', aOther.selected.length, 0)
+
+    // session disposed → route removed → subsequent child untouched
+    h.ons['session/disposed'].forEach((fn) => fn({ id: rootSid }))
+    const aAfter = makeAgent(childSid, { subagentDepth: 1 })
+    onCreated({ agent: aAfter.agent })
+    eq('after parent session/disposed → untouched', aAfter.selected.length, 0)
+  }
 }
 
 // ── Group 6: unload collects disposers, no zombie route ──
@@ -369,6 +404,48 @@ const totalRows = (r) => (r.json?.rows ?? []).length
   const r = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: huge })
   eq('oversized POST → 413', r.status, 413)
   eq('oversized POST body', r.json?.error, 'body too large')
+}
+
+// ── Group 11: malformed/non-object JSON & split UTF-8 chunks on subagent POST ──
+{
+  const h = await freshHost()
+  const SUB = '/api/model-picker/subagent'
+  const rNull = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: 'null' })
+  eq('POST null JSON → 400', rNull.status, 400)
+  const rArr = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: '[]' })
+  eq('POST array JSON → 400', rArr.status, 400)
+  const rBadType = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: JSON.stringify({ provider: 123, model: 'm' }) })
+  eq('POST non-string provider → 400', rBadType.status, 400)
+  const rBadEffort = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=s', body: JSON.stringify({ provider: 'p', model: 'm', reasoningEffort: 99 }) })
+  eq('POST non-string reasoningEffort → 400', rBadEffort.status, 400)
+
+  // Split a multi-byte UTF-8 sequence across two chunks
+  const raw = Buffer.from(JSON.stringify({ provider: 'deepseek', model: '模型-α' }), 'utf8')
+  const mid = raw.indexOf(0xe6) + 1 // split right inside the 3-byte UTF-8 char '模'
+  const rSplit = await call(h.routes, SUB, { method: 'POST', url: SUB + '?sessionId=utf8', chunks: [raw.subarray(0, mid), raw.subarray(mid)] })
+  eq('split UTF-8 POST → 200', rSplit.status, 200)
+  const rGet = await call(h.routes, SUB, { method: 'GET', url: SUB + '?sessionId=utf8' })
+  eq('split UTF-8 decoded cleanly', rGet.json?.route?.model, '模型-α')
+}
+
+// ── Group 12: dispose() invalidates an in-flight collectFacts so stale data is not written ──
+{
+  const h = await freshHost({ slowModelsMs: 120 })
+  const MODELS = '/api/model-picker/models'
+  // Trigger an in-flight collect
+  const handler = h.routes.get(MODELS)
+  handler(mockReq({ url: MODELS }), mockRes())
+  await tick(20)
+  // Dispose mid-flight
+  h.host.dispose()
+  await tick(160)
+  // After the old collect settles, a fresh request with a failing llm must NOT see the stale cached payload
+  let threw = false
+  const origList = h.llm.listProviders
+  h.llm.listProviders = () => { threw = true; throw new Error('down') }
+  const afterDispose = await call(h.routes, MODELS, { url: MODELS, wait: 40 })
+  h.llm.listProviders = origList
+  ok('stale in-flight collect did not repopulate cache after dispose', afterDispose.status === 503 && threw, `status=${afterDispose.status} threw=${threw}`)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

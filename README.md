@@ -87,19 +87,26 @@ dsh plugin --profile web add git+https://github.com/taxueseek/dsh-models.git
 
 | dsh-models | Harness | Notes |
 | --- | --- | --- |
-| 0.1.5 | **0.2.1-rc.2 (current, running)** | Facts come from the Host `llm` service only; no subprocess, no external CLI. |
+| 0.1.7 | **0.2.3-alpha.3 (current, running)** | React 19 peer (`^19.3.1`), `agent/created` + `agent.model.select()` subagent routing, binary-search windowing & pre-indexed search. |
+| 0.1.6 | 0.2.2-rc.1 | Settings card registers as its own `settings.section`; facts come from the Host `llm` service only. |
+| 0.1.5 | 0.2.1-rc.2 | Facts come from the Host `llm` service only; no subprocess, no external CLI. |
 | 0.1.4 | 0.2.1-alpha.3 | Virtualized model list + dim refresh throttle; seat and route surfaces unchanged. |
 | 0.1.0 | 0.2.0-rc.2 (measured) | Code-identical to the enhanced build running in production; client resolves against the official 0.2.0 slot roster. |
 
 Requires Node.js ≥ 22.19 (the floor the picker is developed and tested on).
 
-What was actually checked on 0.2.0-rc.2 (this code, pre-rename build):
+What was checked on 0.2.2-rc.1 (this code):
 
-- **Surfaces still resolve**: `conversation.input.model`, `web-ui.plugin.item`;
-  every icon used exists in the official browser roster.
-- **Seats that died upstream are avoided**: the alpha.2-removed
-  `settings.plugin.item` seat is not used; the settings card renders as a
-  plain section (no `locale` field — a localized seat entry renders invisible).
+- **Surfaces that resolve**: `conversation.input.model` (the composer model seat)
+  and `settings.section` (the settings shell's own page seat, declared in
+  `@deepseek-ai/dsh-client-ui-settings`). Every icon used exists in the
+  official browser roster.
+- **Seats that no longer exist are not used**: `web-ui.plugin.item` has no
+  consumer anywhere in the shipped host (the `dsh-web-settings` package is
+  gone), and `settings.plugin.item` was removed in alpha.2. The settings card
+  therefore registers as a standalone `settings.section` with no `locale`
+  field — a localized section entry resolves its locale namespace, and ours is
+  not a registered family locale, so the card would render invisible.
 - **Server settings channel is dead on current hosts** (`scope.set()`
   resolves false), so card preferences live in `localStorage`
   (`dsh.modelPicker.*` + cross-tab event) instead of `webUiSettings`.

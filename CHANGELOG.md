@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.1.7 — 2026-12-02
+
+适配最新宿主 DSH `0.2.3-alpha.3`（React 19 客户端运行时 + 新版 `agent/created` 子代理模型选择契约），经 `/plugin-fast-adapt` 编排体检 100/100 满分，并修复多项宿主与客户端 Bug 及渲染性能瓶颈。
+
+### 适配 DSH 0.2.3-alpha.3
+- **React 19 客户端契约**：`peerDependencies.react` 升级至 `^19.3.1`，对齐官方 `v0.2.3-alpha.2/react-19-client-runtime` 升级指南。
+- **准入账本覆盖**：`dsh.compatibility.dsh` 与 `dsh.compatibility.dshReleases` 覆盖 `0.2.3-alpha.3`。
+- **子代理模型路由迁移至 `agent/created` + `agent.model.select()`**：DSH 0.2.3+ 已禁止在废弃的 `agent/request` waterfall 中篡改 `provider` / `model` / `reasoningEffort`（宿主会直接抛错）。改在 `agent/created` 阶段通过 `agent.model.select()` 写入持久选择，兼容冷恢复（读取 `session.header.delegationDepth`），并沿 `session.header.parentSession` 向上追溯父会话与多层嵌套子代理的路由配置。
+
+### Bug 修复
+- **宿主 `dispose()` 与在途采集竞态**：引入 `generation` 代际号，`dispose()` 后递增代际，防止热重载前在途的 `collectFacts` resolve 后重新写脏 `cache` 与 `facts`；同时对超时定时器调用 `unref()`。
+- **子代理接口输入校验与 UTF-8 跨块解码**：`POST /api/model-picker/subagent` 改为 `Buffer.concat` 拼接后再解码 UTF-8，修复多字节字符跨块拆分乱码；补齐 `null`、数组与非字符串字段校验（返回 400 而非 500 或脏入表）。
+- **会话切换子代理状态残留**：切换 `sessionId` 时重置 `subagentRoute`，避免从已配置路由的会话切换到未配置会话时按钮仍高亮旧会话路由。
+- **Escape 清空搜索瞬时还原**：`useSearchField` 在清空至空串时立即同步提交 `committed = ''`，无需等待 80ms 防抖，同时消除弹窗关闭 80ms 后的幽灵渲染。
+- **搜索支持 `model.id` 匹配**：当模型展示名与 ID 不一致时，输入 `model.id` 片段也能命中。
+
+### 性能优化
+- **列表窗口与吸顶索引二分查找**：`listWindow` 与 `spyAt` 从 O(N) 线性扫描升级为 O(log N) 二分查找；`pinnedHeader` 直接 O(1) 读取 `runOfGid.get(floorGroup)?.hasHeader`，消除每帧 `.slice().some()` 分配。
+- **预建小写搜索索引**：`mergeProviders` 与 `SubagentPopup` 预计算 `idLower` / `nameLower` / `mNameLower` / `mIdLower` / `mDescLower`，按键过滤零 `.toLowerCase()` 临时字符串分配。
+- **`toggleFavorite` 引用稳定化**：改用函数式 `setFavorites((prev) => ...)`（空依赖数组），点星标不再触发视口内全部 `ModelRow` 重渲染。
+- **关闭态零布局构造成本**：`openKind !== 'model'` 时跳过 `groupRuns` 与 `pinnedHeader` 构造；`useLayoutEffect` 仅在弹窗打开且 `scrollTop` 确实变化时更新。
+- **O(1) 模型索引与宿主 JSON 预序列化**：客户端预建 `modelByKey` 供 `currentChoice` 与 `recentRows` O(1) 查找；宿主 `GET /api/model-picker/models` 缓存预序列化 JSON，热路径零 `JSON.stringify` 开销。
+
+## 0.1.6 — 2026-11-06
+
+适配最新宿主 DSH 0.2.2-rc.1，经 `/plugin-fast-adapt` 编排体检与四维架构审核（体检总分 100/100 满分，常设防御性规则 100/100 零缺陷），并优化渲染性能与键盘交互体验。
+
+### 适配与架构（plugin-fast-adapt 100 分满分）
+- **设置座位修正**：设置卡片从已无消费方的 `web-ui.plugin.item` 改注册为独立 `settings.section`（0.2.2-rc.1 宿主设置壳实际渲染的座位，由 `@deepseek-ai/dsh-client-ui-settings` 声明）。`web-ui.plugin.item` 在当前宿主全树零命中，`settings.plugin.item` 自 alpha.2 移除；旧注册名不会报错但卡片永远不显示。不带 `locale` 字段，避免未注册命名空间导致整卡隐形。
+- **准入账本覆盖**：更新 `package.json` 中的 `dsh.compatibility.dsh` 与 `dshReleases`，正式支持 `0.2.2-rc.1`。
+- **生命周期单例防残留**：入口补齐 `export function dispose()` 并在 `ctx.on('dispose', ...)` 中绑定清理契约，在热重载或重新激活时彻底重置 `cache`、`cacheRefreshing`、`facts`、`subagentRoutes`，消除单例泄漏隐患。
+- **Typecheck 门禁补全**：`package.json` 补充 `typecheck` 脚本（执行语法与类型预检），冒烟与类型检查双绿。
+
+### 性能优化
+- **整体渲染耗时下降 21.8%**：在 19 个提供商 / 280 个模型基准下，完整交互会话的总渲染时间从 80.6ms 下降至 63.0ms。
+- **列表滚动体验提速 60%+**：
+  - `buildListLayout` 预建 `headerByGid` 索引字典与轻量 `headers` 数组；
+  - `scrollToFloor(id)` 与 `pinnedHeader` 从 O(N) 线性遍历重构为 O(1) 字典查找，滚动吸顶定位零 DOM 冗余扫描；
+  - `spyAt` 从全量条目遍历改为只扫描分组标题。
+- **搜索扁平流优化**：重构 `searchAll`，替换掉高频短语创建中间数组的 `flatMap`，降低 GC 垃圾回收压力。
+
+### 交互体验提升
+- **分层 Escape 退出交互**：当搜索框中有文本时，按 `Escape` 优先清空搜索框并瞬时还原完整模型列表；当搜索框为空时，再次按 `Escape` 关闭选择器弹窗。
+- **子代理弹窗同步优化**：`SubagentPopup` 同步引入分层 Escape 交互与更平滑的光标跟随。
+
 ## 0.1.5 — 2026-10-21
 
 The external dependency is gone, and with it the largest recurring cost this

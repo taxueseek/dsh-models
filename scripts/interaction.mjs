@@ -313,7 +313,7 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
 // and the catalog list only. It writes the same local preference store the
 // picker reads, so a hide here has to reach the picker without a reload.
 {
-  const card = captured['web-ui.plugin.item']
+  const card = captured['settings.section']
   ok('settings card registered', !!card && typeof card.Component === 'function')
   const cardHost = document.createElement('div')
   document.body.appendChild(cardHost)
@@ -545,6 +545,60 @@ ok('directory load runs off a ref, not a closure identity', /const loadRef = use
 
   await act(async () => { vRoot.unmount() })
   vHost.remove()
+}
+
+// ─── 16. Switching sessionId resets subagentRoute when the new session has none ───
+{
+  const sHost = document.createElement('div')
+  document.body.appendChild(sHost)
+  const sRoot = createRoot(sHost)
+  const prevHostRoute = globalThis.__hostSubagentRoute
+  globalThis.__hostSubagentRoute = { provider: 'deepseek', model: 'deepseek-chat' }
+  const propsA = seat.spec.inject('sess-switch-a')
+  await act(async () => { sRoot.render(React.createElement(seat.Component, { ...propsA, locked: false })) })
+  await flush(60)
+  ok('session switch: session A shows active subagent trigger',
+    sHost.querySelector('.dsh-mp2-triggerSubActive') !== null)
+
+  // Now switch to session B which has no host route and no local route
+  globalThis.__hostSubagentRoute = null
+  const propsB = seat.spec.inject('sess-switch-b')
+  await act(async () => { sRoot.render(React.createElement(seat.Component, { ...propsB, locked: false })) })
+  await flush(60)
+  ok('session switch: session B clears stale subagent trigger from session A',
+    sHost.querySelector('.dsh-mp2-triggerSubActive') === null)
+  globalThis.__hostSubagentRoute = prevHostRoute
+  await act(async () => { sRoot.unmount() })
+  sHost.remove()
+}
+
+// ─── 17. Escape clears search instantly (no 80ms stale list) + model.id search ───
+{
+  const eHost = document.createElement('div')
+  document.body.appendChild(eHost)
+  const eRoot = createRoot(eHost)
+  const eProps = seat.spec.inject('sess-esc-instant')
+  await act(async () => { eRoot.render(React.createElement(seat.Component, { ...eProps, locked: false })) })
+  await flush(40)
+  await act(async () => { eHost.querySelector('.dsh-mp2-triggerLeft').click() })
+  await flush(40)
+  const fullCount = eHost.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
+
+  // Search by model.id when name differs from id ('glm-4.6' vs 'GLM 4.6')
+  const eSearch = eHost.querySelector('.dsh-mp2-search')
+  await act(async () => { setInputValue(eSearch, 'glm-4.6') })
+  await flush(120)
+  const idMatched = eHost.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
+  ok('search matches by model.id even when display name differs', idMatched >= 1, 'matched=' + idMatched)
+
+  // Press Escape: query must clear AND full list must restore immediately (well before 80ms debounce)
+  await act(async () => { document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  const restoredNow = eHost.querySelectorAll('.dsh-mp2-list .dsh-mp2-option').length
+  eq('Escape clears search input immediately', eSearch.value, '')
+  ok('Escape restores full model list immediately without waiting for debounce', restoredNow === fullCount, `now=${restoredNow} full=${fullCount}`)
+
+  await act(async () => { eRoot.unmount() })
+  eHost.remove()
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

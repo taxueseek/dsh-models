@@ -80,18 +80,25 @@ dsh plugin --profile web add git+https://github.com/taxueseek/dsh-models.git
 
 | dsh-models | Harness | 说明 |
 | --- | --- | --- |
-| 0.1.5 | **0.2.1-rc.2（当前，在跑）** | 模型事实只来自宿主 `llm` 服务；无子进程、无外部 CLI。 |
+| 0.1.7 | **0.2.3-alpha.3（当前，在跑）** | 适配 React 19 客户端运行时（`^19.3.1`）、子代理路由迁移至 `agent/created` + `agent.model.select()`、列表二分窗口与预建搜索索引。 |
+| 0.1.6 | 0.2.2-rc.1 | 设置卡片注册为独立 `settings.section`；模型事实只来自宿主 `llm` 服务。 |
+| 0.1.5 | 0.2.1-rc.2 | 模型事实只来自宿主 `llm` 服务；无子进程、无外部 CLI。 |
 | 0.1.4 | 0.2.1-alpha.3 | 列表虚拟化 + dim 刷新节流；座位与路由面不变。 |
 | 0.1.0 | 0.2.0-rc.2（实测） | 与线上在跑的增强构建代码一致；客户端按官方版本座位表解析。 |
 
 需要 Node.js ≥ 22.19。
 
-在 0.2.0-rc.2 上实际验证过（更名前构建，代码一致）：
+在 0.2.2-rc.1 上实际验证过（本代码）：
 
-- **座位有效**：`conversation.input.model`、`web-ui.plugin.item`；用到的图标
-  都在官方浏览器名册里。
-- **避开已死座位**：不使用 alpha.2 已移除的 `settings.plugin.item`；设置卡片
-  以无 `locale` 字段的平铺 section 渲染（带 `locale` 的条目会整卡隐形）。
+- **座位有效**：`conversation.input.model`（输入框模型座位）与
+  `settings.section`（设置壳自己的页面座位，由
+  `@deepseek-ai/dsh-client-ui-settings` 声明）；用到的图标都在官方浏览器
+  名册里。
+- **已死座位不再使用**：`web-ui.plugin.item` 在当前宿主里没有任何消费方
+  （`dsh-web-settings` 包已不存在），`settings.plugin.item` 在 alpha.2 已
+  移除。设置卡片因此注册为独立 `settings.section`，且不带 `locale` 字段——
+  带 `locale` 的条目会去解析 locale 命名空间，而我们的命名空间不是已注册
+  的家族 locale，整卡会隐形。
 - **服务端设置通道当前不可用**（`scope.set()` 恒 false），卡片偏好走
   `localStorage`（`dsh.modelPicker.*` ＋跨标签页事件），不走 `webUiSettings`。
 

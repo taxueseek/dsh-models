@@ -1,10 +1,11 @@
 {
   "name": "dsh-models",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "description": "Model menu for the dsh web GUI: search-first model picker + reasoning-effort selector, per-session subagent model routing, runtime context/vision badges, and a settings-page management card",
   "type": "module",
   "scripts": {
-    "test": "node scripts/host-route.mjs && node scripts/interaction.mjs"
+    "test": "node scripts/host-route.mjs && node scripts/interaction.mjs",
+    "typecheck": "node --check lib/host.js && node --check lib/client.js"
   },
   "main": "lib/host.js",
   "exports": {
@@ -58,11 +59,13 @@
       "platform": "web"
     },
     "compatibility": {
-      "dsh": "^0.2.0-rc.1 || ^0.2.0-rc.2 || ^0.2.1-alpha.3 || ^0.2.1-rc.2",
+      "dsh": "^0.2.0-rc.1 || ^0.2.0-rc.2 || ^0.2.1-alpha.3 || ^0.2.1-rc.2 || ^0.2.2-rc.1 || ^0.2.3-alpha.3",
       "dshReleases": {
         "0.2.0-rc.2": "compatible",
         "0.2.1-alpha.3": "compatible",
-        "0.2.1-rc.2": "compatible"
+        "0.2.1-rc.2": "compatible",
+        "0.2.2-rc.1": "compatible",
+        "0.2.3-alpha.3": "compatible"
       },
       "dshOperations": {
         "0.2.0-rc.2": {
@@ -75,7 +78,7 @@
     }
   },
   "peerDependencies": {
-    "react": "^18.2.0",
+    "react": "^19.3.1",
     "@deepseek-ai/cordis": "*",
     "@deepseek-ai/dsh-client-runtime": "*",
     "@deepseek-ai/dsh-client-ui-slots": "*"
